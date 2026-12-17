@@ -36,6 +36,8 @@ final class ApkAnalysisSetup {
         // Source-precision numbers changed in Soot 4.7. Compile against our actual backend,
         // instead of using constants inlined in AndroSpecter 2.0's legacy setup helper.
         options.set_src_prec(Options.src_prec_apk);
+        // An APK may contain application classes in classes2.dex and later files.
+        options.set_process_multiple_dex(true);
         options.set_process_dir(Collections.singletonList(apk.toString()));
         options.set_include_all(true);
         options.set_keep_offset(true);
