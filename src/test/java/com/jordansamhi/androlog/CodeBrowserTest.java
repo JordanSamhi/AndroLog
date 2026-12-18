@@ -24,12 +24,7 @@ public class CodeBrowserTest {
     @Before public void setup() throws Exception {
         G.reset(); Options.v().set_allow_phantom_refs(true);
         Options.v().set_src_prec(Options.src_prec_class);
-        // These numeric fixtures need exception hierarchies, not bytecode from the
-        // host JDK (which may be newer than the pinned Soot class-file reader).
-        for (String name : Scene.v().getBasicClasses()) if (name.startsWith("java.")) {
-            try { hierarchy(Class.forName(name, false, getClass().getClassLoader())); }
-            catch (ClassNotFoundException ignored) { /* Platform-specific optional basic class. */ }
-        }
+        SootTestTypes.addBasicClasses();
         apk = temporary.newFile("source.apk").toPath();
         Files.write(apk, new byte[] {1, 2, 3});
     }
@@ -109,15 +104,6 @@ public class CodeBrowserTest {
     }
 
     private CodeBrowser.Session session() throws Exception { return new CodeBrowser.Session(apk, CustomLogPlan.sha256(apk), methods); }
-
-    private static SootClass hierarchy(Class<?> type) {
-        SootClass existing = Scene.v().getSootClassUnsafe(type.getName(), false);
-        if (existing != null) return existing;
-        SootClass created = new SootClass(type.getName(), type.getModifiers());
-        Scene.v().addClass(created);
-        if (type.getSuperclass() != null) created.setSuperclass(hierarchy(type.getSuperclass()));
-        return created;
-    }
 
     private SootMethod method(String className, String name) {
         SootClass owner = Scene.v().getSootClassUnsafe(className, false);

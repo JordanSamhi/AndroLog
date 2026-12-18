@@ -1,22 +1,40 @@
 package com.jordansamhi.androlog.instrumentation;
 
+import com.jordansamhi.androlog.SootTestTypes;
 import com.jordansamhi.androspecter.utils.Constants;
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+import org.jf.dexlib2.DexFileFactory;
+import org.jf.dexlib2.Opcode;
+import org.jf.dexlib2.Opcodes;
+import org.jf.dexlib2.iface.ExceptionHandler;
+import org.jf.dexlib2.iface.MethodImplementation;
+import org.jf.dexlib2.iface.TryBlock;
+import org.jf.dexlib2.iface.instruction.Instruction;
+import org.jf.dexlib2.iface.instruction.OffsetInstruction;
+import org.jf.dexlib2.iface.instruction.OneRegisterInstruction;
+import org.jf.dexlib2.iface.instruction.TwoRegisterInstruction;
+import org.jf.dexlib2.iface.instruction.ReferenceInstruction;
+import org.jf.dexlib2.iface.reference.StringReference;
 import soot.*;
 import soot.baf.BafASMBackend;
 import soot.jimple.*;
 import soot.options.Options;
+import soot.toDex.DexPrinter;
 
 import java.io.ByteArrayOutputStream;
 import java.lang.reflect.InvocationTargetException;
+import java.nio.file.Path;
 import java.util.*;
 
 import static org.junit.Assert.*;
 
 /** Execute transformed bytecode to check coverage and application behavior together. */
 public class StatementInstrumenterTest {
+    @Rule public TemporaryFolder temporary = new TemporaryFolder();
     private static final List<String> observations = new ArrayList<>();
     private SootClass object;
     private SootClass application;
@@ -206,6 +224,8 @@ public class StatementInstrumenterTest {
             Collections.addAll(plain.getUnits(), j.newNopStmt(), j.newReturnVoidStmt());
             instrumenter.instrument(plain);
             assertEquals(3, plain.getUnits().size());
+            assertEquals(1, instrumenter.excludedProbeCount());
+            assertEquals(1, instrumenter.affectedMethodCount());
         } finally {
             if (prior == null) System.clearProperty(option);
             else System.setProperty(option, prior);
@@ -222,6 +242,181 @@ public class StatementInstrumenterTest {
         instrumenter.instrument(body);
         loadFixture().getMethod("synchronizedBlock", Object.class).invoke(null, new Object());
         assertEquals(Collections.singletonList(expected), observations);
+    }
+
+    @Test public void protectedHandlerCopiesLockBeforeAnyThrowableProbeInDex() throws Exception {
+        Jimple j = Jimple.v();
+        JimpleBody b = body("copyLock", Arrays.asList(object.getType(), IntType.v()), VoidType.v());
+        Local lock = parameter(b, "lock", object.getType(), 0);
+        Local flag = parameter(b, "flag", IntType.v(), 1);
+        Local copy = local(b, "copy", object.getType());
+        SootClass throwable = Scene.v().getSootClass("java.lang.Throwable");
+        Local error = local(b, "error", throwable.getType());
+        Unit first = j.newAssignStmt(flag, j.newDivExpr(IntConstant.v(1), flag));
+        Unit normalCopy = j.newAssignStmt(copy, lock);
+        Unit second = j.newAssignStmt(flag, j.newDivExpr(IntConstant.v(2), flag));
+        Unit handler = j.newIdentityStmt(error, j.newCaughtExceptionRef());
+        Unit handlerCopy = j.newAssignStmt(copy, lock);
+        Unit unlock = j.newExitMonitorStmt(copy);
+        Unit rethrow = j.newThrowStmt(error);
+        Unit otherHandler = j.newIdentityStmt(error, j.newCaughtExceptionRef());
+        Collections.addAll(b.getUnits(), j.newEnterMonitorStmt(lock), first, normalCopy, second,
+                j.newExitMonitorStmt(copy), j.newReturnVoidStmt(), handler, handlerCopy, unlock, rethrow,
+                otherHandler, j.newGotoStmt(unlock));
+        b.getTraps().add(j.newTrap(throwable, first, normalCopy, handler));
+        b.getTraps().add(j.newTrap(throwable, second, rethrow, otherHandler));
+        Map<Unit, String> original = messages(b);
+        DexCode dex = instrumentAndExport(b);
+        int entry = dex.handlers.get(0);
+        assertEquals(Opcode.MOVE_EXCEPTION, dex.at(entry).getOpcode());
+        int move = dex.next(entry);
+        assertEquals("throwing probe before lock copy", Opcode.MOVE_OBJECT, dex.at(move).getOpcode());
+        int exit = dex.next(move);
+        assertEquals(Opcode.MONITOR_EXIT, dex.at(exit).getOpcode());
+        assertEquals(dex.reg(move), dex.reg(exit));
+        assertEquals(dex.reg(dex.find(Opcode.MONITOR_ENTER)), ((TwoRegisterInstruction) dex.at(move)).getRegisterB());
+        assertEquals(exit, dex.target(dex.find(Opcode.GOTO)));
+        assertFalse(dex.messages.contains(original.get(handlerCopy)));
+        assertEquals(1, instrumenter.excludedProbeCount());
+        assertEquals(1, instrumenter.affectedMethodCount());
+        assertTrue(dex.messages.containsAll(Arrays.asList(original.get(first), original.get(second), original.get(rethrow))));
+    }
+
+    @Test public void branchBypassingMonitorCannotThrowIntoUnlockHandlerInDex() throws Exception {
+        checkUnlockedBranch(false);
+    }
+
+    @Test public void unlockedBranchIsUnsafeEvenWhenTheMonitorLocalStillHasAValue() throws Exception {
+        checkUnlockedBranch(true);
+    }
+
+    private void checkUnlockedBranch(boolean alreadyAssigned) throws Exception {
+        Jimple j = Jimple.v();
+        JimpleBody b = body("skipLock", Arrays.asList(object.getType(), IntType.v()), IntType.v());
+        Local input = parameter(b, "input", object.getType(), 0);
+        Local flag = parameter(b, "flag", IntType.v(), 1);
+        Local lock = alreadyAssigned ? input : local(b, "lock", object.getType());
+        SootClass throwable = Scene.v().getSootClass("java.lang.Throwable");
+        Local error = local(b, "error", throwable.getType());
+        Unit join = j.newAssignStmt(flag, IntConstant.v(7));
+        Unit branch = j.newIfStmt(j.newEqExpr(flag, IntConstant.v(0)), join);
+        Unit division = j.newAssignStmt(flag, j.newDivExpr(IntConstant.v(1), flag));
+        Unit safe = j.newAssignStmt(flag, IntConstant.v(2));
+        Unit handler = j.newIdentityStmt(error, j.newCaughtExceptionRef());
+        Unit rethrow = j.newThrowStmt(error);
+        Unit after = j.newAssignStmt(flag, j.newAddExpr(flag, IntConstant.v(1)));
+        Unit jump = j.newGotoStmt(after);
+        b.getUnits().add(branch);
+        if (!alreadyAssigned) b.getUnits().add(j.newAssignStmt(lock, input));
+        Collections.addAll(b.getUnits(), j.newEnterMonitorStmt(lock),
+                division, safe, j.newExitMonitorStmt(lock), join, jump, handler, j.newExitMonitorStmt(lock),
+                rethrow, after, j.newReturnStmt(flag));
+        b.getTraps().add(j.newTrap(throwable, division, rethrow, handler));
+        Map<Unit, String> original = messages(b);
+        DexCode dex = instrumentAndExport(b);
+        int joinAddress = dex.target(dex.find(Opcode.IF_EQZ));
+        int jumpAddress = dex.find(Opcode.GOTO);
+        assertTrue(joinAddress > dex.find(Opcode.MONITOR_EXIT) && joinAddress < jumpAddress);
+        assertTrue(dex.protectedBy(joinAddress, dex.handlers.get(0)));
+        for (int pc = joinAddress; pc <= jumpAddress; pc = dex.next(pc)) {
+            assertFalse("throwing instruction on unlocked path at " + pc, dex.at(pc).getOpcode().canThrow());
+        }
+        assertFalse(dex.messages.contains(original.get(join)));
+        assertFalse(dex.messages.contains(original.get(jump)));
+        assertEquals(2, instrumenter.excludedProbeCount());
+        assertTrue(dex.messages.containsAll(Arrays.asList(original.get(branch), original.get(division),
+                original.get(safe), original.get(after))));
+        assertEquals(original.get(after), dex.message(dex.target(jumpAddress)));
+    }
+
+    @Test public void nestedRethrowCannotExposeUnassignedNonLockLocal() throws Exception {
+        Jimple j = Jimple.v();
+        JimpleBody b = body("rethrow", Arrays.asList(object.getType(), IntType.v()), IntType.v());
+        Local lock = parameter(b, "lock", object.getType(), 0);
+        Local flag = parameter(b, "flag", IntType.v(), 1);
+        Local saved = local(b, "saved", IntType.v());
+        SootClass throwable = Scene.v().getSootClass("java.lang.Throwable");
+        Local error = local(b, "error", throwable.getType());
+        Unit set = j.newAssignStmt(saved, flag);
+        Unit divide = j.newAssignStmt(flag, j.newDivExpr(IntConstant.v(1), flag));
+        Unit cleanup = j.newIdentityStmt(error, j.newCaughtExceptionRef());
+        Unit rethrow = j.newThrowStmt(error);
+        Unit outer = j.newIdentityStmt(error, j.newCaughtExceptionRef());
+        Unit use = j.newReturnStmt(saved);
+        Collections.addAll(b.getUnits(), j.newEnterMonitorStmt(lock), set, divide, j.newExitMonitorStmt(lock),
+                j.newReturnStmt(flag), cleanup, j.newExitMonitorStmt(lock), rethrow, outer, j.newGotoStmt(use), use);
+        b.getTraps().add(j.newTrap(throwable, set, cleanup, cleanup));
+        b.getTraps().add(j.newTrap(throwable, rethrow, outer, outer));
+        Map<Unit, String> original = messages(b);
+        DexCode dex = instrumentAndExport(b);
+        int move = dex.next(dex.find(Opcode.MONITOR_ENTER));
+        assertEquals(Opcode.MOVE, dex.at(move).getOpcode());
+        assertEquals(dex.reg(move), dex.reg(dex.target(dex.find(Opcode.GOTO))));
+        assertEquals(Opcode.MOVE_EXCEPTION, dex.at(dex.handlers.get(1)).getOpcode());
+        assertTrue(dex.protectedBy(dex.find(Opcode.THROW), dex.handlers.get(1)));
+        assertTrue(dex.messages.contains(original.get(divide)));
+        assertFalse(dex.messages.contains(original.get(set)));
+    }
+
+    private DexCode instrumentAndExport(JimpleBody body) throws Exception {
+        SootTestTypes.addBasicClasses();
+        Set<String> expected = new HashSet<>();
+        java.util.function.Predicate<Stmt> eligible = StatementInstrumenter.eligibleStatements(body);
+        messages(body).forEach((unit, message) -> {
+            if (eligible.test((Stmt) unit)) expected.add(message);
+        });
+        instrumenter.instrument(body);
+        Path output = temporary.newFolder("dex").toPath();
+        Options.v().set_output_dir(output.toString());
+        DexPrinter printer = new DexPrinter();
+        printer.add(application);
+        printer.print();
+        DexCode dex = new DexCode(DexFileFactory.loadDexFile(output.resolve("classes.dex").toFile(), Opcodes.forApi(30))
+                .getClasses().iterator().next().getMethods().iterator().next().getImplementation());
+        assertEquals("Baseline and exported probe identities must agree", expected, dex.messages);
+        return dex;
+    }
+
+    /** Use actual DEX code-unit offsets, including inserted constants, when following jumps and handlers. */
+    private static class DexCode {
+        final Map<Integer, Instruction> code = new LinkedHashMap<>();
+        final List<Integer> handlers = new ArrayList<>();
+        final Set<String> messages = new HashSet<>();
+        final MethodImplementation method;
+
+        DexCode(MethodImplementation method) {
+            this.method = method;
+            int pc = 0;
+            for (Instruction i : method.getInstructions()) {
+                code.put(pc, i);
+                if (i instanceof ReferenceInstruction && ((ReferenceInstruction) i).getReference() instanceof StringReference) {
+                    if (message(pc).startsWith("STATEMENT=")) messages.add(message(pc));
+                }
+                pc += i.getCodeUnits();
+            }
+            for (TryBlock<?> block : method.getTryBlocks()) {
+                for (ExceptionHandler h : block.getExceptionHandlers()) handlers.add(h.getHandlerCodeAddress());
+            }
+        }
+
+        Instruction at(int pc) { return code.get(pc); }
+        int reg(int pc) { return ((OneRegisterInstruction) at(pc)).getRegisterA(); }
+        int next(int pc) { return pc + at(pc).getCodeUnits(); }
+        int target(int pc) { return pc + ((OffsetInstruction) at(pc)).getCodeOffset(); }
+        String message(int pc) { return ((StringReference) ((ReferenceInstruction) at(pc)).getReference()).getString(); }
+        int find(Opcode op) {
+            for (int pc : code.keySet()) if (at(pc).getOpcode() == op) return pc;
+            throw new AssertionError("Missing " + op);
+        }
+        boolean protectedBy(int pc, int handler) {
+            for (TryBlock<?> block : method.getTryBlocks()) {
+                int start = block.getStartCodeAddress();
+                if (start <= pc && pc < start + block.getCodeUnitCount()) {
+                    for (ExceptionHandler h : block.getExceptionHandlers()) if (handler == h.getHandlerCodeAddress()) return true;
+                }
+            }
+            return false;
+        }
     }
 
     @Test public void packageScopeAndHelperClassesAreNotInstrumented() {

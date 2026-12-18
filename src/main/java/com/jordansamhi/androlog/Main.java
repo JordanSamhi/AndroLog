@@ -157,11 +157,13 @@ public class Main {
                 MethodCallInstrumenter calls = command.hasOption("mc")
                         ? new MethodCallInstrumenter(logIdentifier, includeLibraries, packageName) : null;
                 CustomLogInstrumenter custom = customPlan == null ? null : new CustomLogInstrumenter(logIdentifier, customPlan);
+                Logger.v().setTargetPackage(packageName);
+                StatementInstrumenter statements = command.hasOption("s")
+                        ? new StatementInstrumenter(logIdentifier, includeLibraries, packageName) : null;
                 console.stage("Insert probes", () -> {
                     if (custom != null) custom.registerCapture();
                     if (calls != null) calls.registerCapture();
-                    Logger.v().setTargetPackage(packageName);
-                    if (command.hasOption("s")) new StatementInstrumenter(logIdentifier, includeLibraries, packageName).register();
+                    if (statements != null) statements.register();
                     if (command.hasOption("m")) Logger.v().logAllMethods(logIdentifier, includeLibraries);
                     if (command.hasOption("c")) Logger.v().logAllClasses(logIdentifier, includeLibraries);
                     if (command.hasOption("cp")) {
@@ -177,6 +179,10 @@ public class Main {
                     if (custom != null) custom.includeRuntimeClasses();
                     if (calls != null) calls.includeRuntimeClasses();
                 });
+                if (statements != null && statements.excludedProbeCount() > 0) {
+                    console.context("Excluded", statements.excludedProbeCount() + " statement probe(s) in "
+                            + statements.affectedMethodCount() + " method(s) with explicit monitors");
+                }
                 console.stage("Export instrumented APK", () -> Logger.v().exportNewApk(outputDirectory.toString()));
                 console.stage("Align and sign APK", preparator::prepareApk);
                 console.output("APK", exportedApk);

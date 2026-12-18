@@ -174,12 +174,14 @@ The listing uses **Jimple**, Soot's intermediate representation of APK bytecode.
 | --- | --- |
 | Covered | The matching probe was observed in the supplied logs. |
 | Not observed | The baseline contains a probe, but its log was not observed. |
-| Excluded | Identity, return, and monitor statements are excluded from statement instrumentation. |
+| Excluded | Identity, return and monitor statements, plus locations where a statement probe could invalidate an exception handler. |
 | Not measured | Statement coverage was not selected, or the statement has no matching baseline probe. |
 
 In the original-APK workflow, use `-s` in both stages for statement coverage and `-m` for method coverage. With `--instrumented-input`, reporting discovers those probes from the APK. Class and Android component coverage are measured by their own probes; one does not automatically imply the other. Terminal percentages display `n/a` when the denominator is zero.
 
 Statement probes run **before** eligible statements, including branches, jumps, and operations that may throw. Covered means execution reached the statement; it does not imply that the statement completed successfully. Incoming branches pass through the destination's probe, and exception handlers keep their required caught-exception identity first. Missing logs can still leave executed statements marked as not observed.
+
+In methods with explicit locks, a logging call can introduce an exception path that the original instruction could never take. AndroLog checks the locks held and the locals needed by each handler before inserting a statement probe. It reports how many probes it excludes, keeps the remaining probes at their original indices and applies the same exclusions to the coverage total.
 
 APKs instrumented with older versions used after-statement probes. Reinstrument the original APK and collect fresh logs to benefit from the improved coverage. Existing logs remain readable, with their original measurement limitations.
 
