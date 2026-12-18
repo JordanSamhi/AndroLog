@@ -12,6 +12,7 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
+import java.util.function.Predicate;
 
 /** One APK session: list method names first, then read only requested classes and locals. */
 public final class CodeBrowser {
@@ -137,7 +138,9 @@ public final class CodeBrowser {
                 MethodCode entry = code.get(signature);
                 if (entry == null) {
                     List<Statement> statements = new ArrayList<>(); int index = 0;
-                    for (Unit unit : body(method).getUnits()) statements.add(new Statement(++index, unit.toString(), CustomLogInstrumenter.isEligible((Stmt) unit)));
+                    Body body = body(method);
+                    Predicate<Stmt> selectable = CustomLogInstrumenter.selectableStatements(body);
+                    for (Unit unit : body.getUnits()) statements.add(new Statement(++index, unit.toString(), selectable.test((Stmt) unit)));
                     entry = new MethodCode(method, statements); code.put(signature, entry);
                 }
                 result.add(entry);
@@ -152,9 +155,10 @@ public final class CodeBrowser {
             if (cached != null) return cached;
             Body body = body(method);
             LocalVariableAvailability available = new LocalVariableAvailability(body);
+            Predicate<Stmt> selectable = CustomLogInstrumenter.selectableStatements(body);
             List<Availability> statements = new ArrayList<>(); int index = 0;
             for (Unit unit : body.getUnits()) statements.add(new Availability(++index,
-                    CustomLogInstrumenter.isEligible((Stmt) unit) ? available.maskAt(unit) : ""));
+                    selectable.test((Stmt) unit) ? available.maskAt(unit) : ""));
             Variables created = new Variables(signature, available.locals(), statements); variables.put(signature, created); return created;
         }
 

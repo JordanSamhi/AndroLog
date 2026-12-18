@@ -183,6 +183,8 @@ Statement probes run **before** eligible statements, including branches, jumps, 
 
 In methods with explicit locks, a logging call can introduce an exception path that the original instruction could never take. AndroLog checks the locks held and the locals needed by each handler before inserting a statement probe. It reports how many probes it excludes, keeps the remaining probes at their original indices and applies the same exclusions to the coverage total.
 
+The code browser disables custom log points at these unsafe locations. A saved plan that selects one reports the method and statement to change. Call tracing also skips its internal exception hook there.
+
 APKs instrumented with older versions used after-statement probes. Reinstrument the original APK and collect fresh logs to benefit from the improved coverage. Existing logs remain readable, with their original measurement limitations.
 
 ### Interpret the timeline and JSON

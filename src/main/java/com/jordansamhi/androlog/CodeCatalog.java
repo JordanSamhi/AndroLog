@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 
 /** AndroLog's own Jimple code view, captured before any probes are inserted. */
 public final class CodeCatalog {
@@ -67,10 +68,11 @@ public final class CodeCatalog {
         SootMethod method = body.getMethod();
         Method result = new Method(method.getDeclaringClass().getName(), method.getSignature(), Collections.emptyList());
         LocalVariableAvailability available = new LocalVariableAvailability(body);
+        Predicate<Stmt> selectable = CustomLogInstrumenter.selectableStatements(body);
         result.locals = available.locals();
         int index = 0;
         for (Unit unit : body.getUnits()) {
-            Statement statement = new Statement(++index, unit.toString(), CustomLogInstrumenter.isEligible((Stmt) unit));
+            Statement statement = new Statement(++index, unit.toString(), selectable.test((Stmt) unit));
             if (statement.selectable) statement.localMask = available.maskAt(unit);
             result.statements.add(statement);
         }

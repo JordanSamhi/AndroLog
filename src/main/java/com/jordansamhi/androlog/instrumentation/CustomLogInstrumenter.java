@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 
 /** User-authored messages and typed local values emitted at explicitly selected points. */
 public final class CustomLogInstrumenter {
@@ -39,6 +40,12 @@ public final class CustomLogInstrumenter {
 
     public static boolean isEligible(Stmt statement) { return !(statement instanceof IdentityStmt || statement instanceof MonitorStmt); }
 
+    /** A user-selected probe can throw on the same handler paths as automatic coverage. */
+    public static Predicate<Stmt> selectableStatements(Body body) {
+        Set<Unit> unsafe = MonitorProbeSafety.unsafeBefore(body);
+        return statement -> isEligible(statement) && !unsafe.contains(statement);
+    }
+
     public void registerCapture() {
         if (dynamic) loadRuntime();
         PackManager.v().getPack("jtp").add(new Transform("jtp.andrologCustomLogCapture", new BodyTransformer() {
@@ -58,10 +65,15 @@ public final class CustomLogInstrumenter {
         List<Unit> units = new ArrayList<>(); for (Unit unit : body.getUnits()) units.add(unit);
         List<Selected> selections = new ArrayList<>();
         LocalVariableAvailability available = null;
+        Predicate<Stmt> selectable = selectableStatements(body);
         for (CustomLogPlan.Point point : points) {
             if (point.index > units.size()) throw stale(point);
             Unit unit = units.get(point.index - 1);
             if (!unit.toString().equals(point.statement) || !isEligible((Stmt) unit)) throw stale(point);
+            if (!selectable.test((Stmt) unit)) {
+                throw new IllegalArgumentException("Cannot safely log before statement " + point.index + " in "
+                        + point.method + " because an exception could invalidate lock cleanup. Choose another statement.");
+            }
             Map<String, Local> variables = new LinkedHashMap<>();
             if (point.variables != null && !point.variables.isEmpty()) {
                 if (available == null) available = new LocalVariableAvailability(body);

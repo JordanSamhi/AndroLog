@@ -39,6 +39,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /** Captures original callsites first and inserts dispatch-correlation hooks after all coverage probes. */
@@ -99,13 +100,19 @@ public final class MethodCallInstrumenter {
     void capture(Body body) {
         if (!selected(body.getMethod())) return;
         Snapshot snapshot = new Snapshot();
+        Set<Unit> unsafe = MonitorProbeSafety.unsafeBefore(body);
         int index = 0;
         for (Unit unit : body.getUnits()) {
             index++;
             Stmt statement = (Stmt) unit;
             if (statement instanceof IdentityStmt
                     && ((IdentityStmt) statement).getRightOp() instanceof CaughtExceptionRef) {
-                snapshot.handlers.add(unit);
+                // caught() is inserted after the identity. It can otherwise throw
+                // before a handler has copied its lock, even with -s disabled.
+                // The runtime also prunes pending calls at the next before/enter.
+                if (!unsafe.contains(unit) && !unsafe.contains(body.getUnits().getSuccOf(unit))) {
+                    snapshot.handlers.add(unit);
+                }
             }
             if (!statement.containsInvokeExpr()) continue;
             InvokeExpr invocation = statement.getInvokeExpr();

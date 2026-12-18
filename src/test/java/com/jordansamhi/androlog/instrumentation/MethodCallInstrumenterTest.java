@@ -1,8 +1,18 @@
 package com.jordansamhi.androlog.instrumentation;
 
+import com.jordansamhi.androlog.CustomLogPlan;
+import com.jordansamhi.androlog.SootTestTypes;
+import org.jf.dexlib2.DexFileFactory;
+import org.jf.dexlib2.Opcode;
+import org.jf.dexlib2.Opcodes;
+import org.jf.dexlib2.iface.MethodImplementation;
+import org.jf.dexlib2.iface.instruction.Instruction;
+import org.jf.dexlib2.iface.instruction.OneRegisterInstruction;
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import soot.Body;
 import soot.G;
 import soot.IntType;
@@ -26,8 +36,10 @@ import soot.jimple.NullConstant;
 import soot.jimple.Stmt;
 import soot.jimple.StringConstant;
 import soot.options.Options;
+import soot.toDex.DexPrinter;
 
 import java.lang.reflect.Field;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -36,6 +48,7 @@ import java.util.List;
 import static org.junit.Assert.*;
 
 public class MethodCallInstrumenterTest {
+    @Rule public TemporaryFolder temporary = new TemporaryFolder();
     private SootClass object;
     private SootClass application;
     private SootClass helper;
@@ -156,6 +169,73 @@ public class MethodCallInstrumenterTest {
         assertNotSame(body.getUnits().getFirst(), loop.getTarget());
         assertEquals(2, callsTo(body, "log").size());
         body.validate();
+    }
+
+    @Test public void callTraceAndCustomLogsCannotReintroduceAnUnsafeHandlerProbe() throws Exception {
+        SootTestTypes.addBasicClasses();
+        SootClass logger = addClass(com.jordansamhi.androspecter.utils.Constants.LOG_CHECKER_CLASS, object);
+        addMethod(logger, "log", Arrays.asList(string(), string()), VoidType.v());
+        SootMethod target = addMethod(object, "guardedTarget", Collections.emptyList(), VoidType.v());
+        SootMethod method = addMethod(application, "guarded", Collections.singletonList(object.getType()), VoidType.v());
+        Jimple j = Jimple.v();
+        JimpleBody b = j.newBody(method);
+        method.setActiveBody(b);
+        Local lock = j.newLocal("lock", object.getType()), copy = j.newLocal("copy", object.getType());
+        SootClass throwable = Scene.v().getSootClass("java.lang.Throwable");
+        Local error = j.newLocal("error", throwable.getType());
+        Collections.addAll(b.getLocals(), lock, copy, error);
+        Unit first = j.newInvokeStmt(j.newStaticInvokeExpr(target.makeRef()));
+        Unit normalCopy = j.newAssignStmt(copy, lock);
+        Unit second = j.newInvokeStmt(j.newStaticInvokeExpr(target.makeRef()));
+        Unit handler = j.newIdentityStmt(error, j.newCaughtExceptionRef());
+        Unit handlerCopy = j.newAssignStmt(copy, lock);
+        Unit unlock = j.newExitMonitorStmt(copy);
+        Unit rethrow = j.newThrowStmt(error);
+        Unit otherHandler = j.newIdentityStmt(error, j.newCaughtExceptionRef());
+        Collections.addAll(b.getUnits(), j.newIdentityStmt(lock, j.newParameterRef(object.getType(), 0)),
+                j.newEnterMonitorStmt(lock), first, normalCopy, second, j.newExitMonitorStmt(copy), j.newReturnVoidStmt(),
+                handler, handlerCopy, unlock, rethrow, otherHandler, j.newGotoStmt(unlock));
+        b.getTraps().add(j.newTrap(throwable, first, normalCopy, handler));
+        b.getTraps().add(j.newTrap(throwable, second, rethrow, otherHandler));
+        CustomLogPlan.Point point = new CustomLogPlan.Point(method.getSignature(), 9, handlerCopy.toString(), "marker");
+        CustomLogInstrumenter custom = new CustomLogInstrumenter("TAG", new CustomLogPlan(
+                String.join("", Collections.nCopies(64, "a")), Collections.singletonList(point)));
+        try {
+            custom.capture(b);
+            fail("A custom probe before the lock copy could throw into the unlock handler");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage().contains("statement 9"));
+        }
+        assertFalse(CustomLogInstrumenter.selectableStatements(b).test((Stmt) handlerCopy));
+        assertTrue(CustomLogInstrumenter.selectableStatements(b).test((Stmt) second));
+        instrumenter.capture(b);
+        new StatementInstrumenter("TAG", true, null).instrument(b);
+        instrumenter.instrument(b);
+        assertSame(handlerCopy, b.getUnits().getSuccOf(handler));
+        assertEquals(1, callsTo(b, "caught").size());
+        assertEquals(2, callsTo(b, "before").size());
+        assertEquals(2, callsTo(b, "after").size());
+        b.validate();
+        Path output = temporary.newFolder("combined").toPath();
+        Options.v().set_output_dir(output.toString());
+        DexPrinter printer = new DexPrinter();
+        printer.add(application);
+        printer.print();
+        MethodImplementation dex = DexFileFactory.loadDexFile(output.resolve("classes.dex").toFile(), Opcodes.forApi(30))
+                .getClasses().iterator().next().getMethods().iterator().next().getImplementation();
+        int entry = dex.getTryBlocks().get(0).getExceptionHandlers().get(0).getHandlerCodeAddress();
+        int pc = 0;
+        List<Instruction> cleanup = new ArrayList<>();
+        for (Instruction instruction : dex.getInstructions()) {
+            if (pc >= entry && cleanup.size() < 3) cleanup.add(instruction);
+            pc += instruction.getCodeUnits();
+        }
+        assertEquals(Opcode.MOVE_EXCEPTION, cleanup.get(0).getOpcode());
+        assertTrue(Arrays.asList(Opcode.MOVE_OBJECT, Opcode.MOVE_OBJECT_FROM16, Opcode.MOVE_OBJECT_16)
+                .contains(cleanup.get(1).getOpcode()));
+        assertEquals(Opcode.MONITOR_EXIT, cleanup.get(2).getOpcode());
+        assertEquals(((OneRegisterInstruction) cleanup.get(1)).getRegisterA(),
+                ((OneRegisterInstruction) cleanup.get(2)).getRegisterA());
     }
 
     @Test public void packageScopeExcludesAdjacentNamesAndKeepsSubpackages() throws Exception {
