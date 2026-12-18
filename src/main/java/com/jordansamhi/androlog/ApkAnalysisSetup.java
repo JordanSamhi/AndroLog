@@ -12,6 +12,8 @@ import soot.Transform;
 import soot.Unit;
 import soot.jimple.AssignStmt;
 import soot.jimple.CastExpr;
+import soot.jimple.IntConstant;
+import soot.jimple.NullConstant;
 import soot.options.Options;
 import soot.tagkit.BytecodeOffsetTag;
 
@@ -55,10 +57,19 @@ final class ApkAnalysisSetup {
 
     static void preserveInterfaceAssignments(Body body) {
         for (Unit unit : body.getUnits()) {
-            if (!(unit instanceof AssignStmt) || unit.hasTag(BytecodeOffsetTag.NAME)) continue;
+            if (!(unit instanceof AssignStmt)) continue;
             AssignStmt assignment = (AssignStmt) unit;
             if (!(assignment.getRightOp() instanceof CastExpr)) continue;
             CastExpr cast = (CastExpr) assignment.getRightOp();
+            // Soot 4.6 can reconstruct a DEX null as (ReferenceType) 0.
+            // Keep the cast and its offset, but give its operand a reference type.
+            // Otherwise a primitive move can follow check-cast in the emitted DEX.
+            if (cast.getCastType() instanceof RefLikeType && cast.getOp() instanceof IntConstant
+                    && ((IntConstant) cast.getOp()).value == 0) {
+                cast.setOp(NullConstant.v());
+                continue;
+            }
+            if (unit.hasTag(BytecodeOffsetTag.NAME)) continue;
             // Android permits reference assignment to an interface-typed field/local without
             // checking membership. Soot can introduce a check-cast that newly throws in valid
             // obfuscated DEX. Original check-casts carry a bytecode offset and are retained;

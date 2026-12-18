@@ -4,10 +4,14 @@ import org.junit.After;
 import org.junit.Test;
 import org.junit.Rule;
 import org.junit.rules.TemporaryFolder;
+import org.jf.dexlib2.Opcode;
 import org.jf.dexlib2.Opcodes;
 import org.jf.dexlib2.DexFileFactory;
 import org.jf.dexlib2.iface.MultiDexContainer;
 import org.jf.dexlib2.iface.DexFile;
+import org.jf.dexlib2.iface.instruction.Instruction;
+import org.jf.dexlib2.iface.instruction.OneRegisterInstruction;
+import org.jf.dexlib2.iface.instruction.TwoRegisterInstruction;
 import org.jf.dexlib2.immutable.ImmutableClassDef;
 import org.jf.dexlib2.immutable.ImmutableDexFile;
 import org.jf.dexlib2.writer.io.MemoryDataStore;
@@ -18,12 +22,14 @@ import soot.baf.BafASMBackend;
 import soot.jimple.*;
 import soot.options.Options;
 import soot.tagkit.BytecodeOffsetTag;
+import soot.toDex.DexPrinter;
 
 import java.io.ByteArrayOutputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.util.Collections;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.Set;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -35,6 +41,84 @@ import static org.junit.Assert.*;
 public class ApkAnalysisSetupTest {
     @Rule public TemporaryFolder temporary = new TemporaryFolder();
     @After public void resetScene() { G.reset(); }
+
+    @Test public void normalizeNullReferenceCastButKeepPrimitiveCastsAndTags() {
+        G.reset();
+        Jimple j = Jimple.v();
+        JimpleBody body = j.newBody();
+        RefType string = RefType.v("java.lang.String");
+        Local ref = j.newLocal("ref", string);
+        Local number = j.newLocal("number", LongType.v());
+        body.getLocals().add(ref);
+        body.getLocals().add(number);
+        for (boolean tagged : new boolean[]{true, false}) {
+            AssignStmt assignment = j.newAssignStmt(ref, j.newCastExpr(IntConstant.v(0), string));
+            if (tagged) assignment.addTag(new BytecodeOffsetTag(66));
+            body.getUnits().add(assignment);
+        }
+        CastExpr primitive = j.newCastExpr(IntConstant.v(0), LongType.v());
+        body.getUnits().add(j.newAssignStmt(number, primitive));
+        CastExpr nonzero = j.newCastExpr(IntConstant.v(1), string);
+        body.getUnits().add(j.newAssignStmt(ref, nonzero));
+        ArrayType array = ArrayType.v(IntType.v(), 1);
+        Local values = j.newLocal("values", array);
+        body.getLocals().add(values);
+        AssignStmt arrayCast = j.newAssignStmt(values, j.newCastExpr(IntConstant.v(0), array));
+        body.getUnits().add(arrayCast);
+        ApkAnalysisSetup.preserveInterfaceAssignments(body);
+        for (Unit unit : new Unit[]{body.getUnits().getFirst(),
+                body.getUnits().getSuccOf(body.getUnits().getFirst())}) {
+            CastExpr cast = (CastExpr) ((AssignStmt) unit).getRightOp();
+            assertEquals(string, cast.getCastType());
+            assertSame(NullConstant.v(), cast.getOp());
+        }
+        BytecodeOffsetTag offset = (BytecodeOffsetTag) body.getUnits().getFirst().getTag(BytecodeOffsetTag.NAME);
+        assertEquals(66, offset.getBytecodeOffset());
+        assertSame(NullConstant.v(), ((CastExpr) arrayCast.getRightOp()).getOp());
+        assertEquals(IntConstant.v(1), nonzero.getOp());
+        assertEquals(IntConstant.v(0), primitive.getOp());
+    }
+
+    @Test public void dexCopiesTheCheckedNullAsAnObject() throws Exception {
+        G.reset();
+        Path output = temporary.newFolder("cast").toPath();
+        Options.v().set_output_dir(output.toString());
+        Options.v().set_allow_phantom_refs(true);
+        SootClass object = new SootClass("java.lang.Object", Modifier.PUBLIC);
+        SootClass fixture = new SootClass("example.NullCast", Modifier.PUBLIC);
+        fixture.setSuperclass(object);
+        Scene.v().addClass(object);
+        Scene.v().addClass(fixture);
+        fixture.setApplicationClass();
+        RefType string = RefType.v("java.lang.String");
+        SootMethod method = new SootMethod("value", Collections.emptyList(), string, Modifier.PUBLIC | Modifier.STATIC);
+        fixture.addMethod(method);
+        Jimple j = Jimple.v();
+        JimpleBody body = j.newBody(method);
+        method.setActiveBody(body);
+        Local ref = j.newLocal("ref", string);
+        body.getLocals().add(ref);
+        AssignStmt cast = j.newAssignStmt(ref, j.newCastExpr(IntConstant.v(0), string));
+        cast.addTag(new BytecodeOffsetTag(66));
+        Collections.addAll(body.getUnits(), cast, j.newReturnStmt(ref));
+        ApkAnalysisSetup.preserveInterfaceAssignments(body);
+
+        DexPrinter printer = new DexPrinter();
+        printer.add(fixture);
+        printer.print();
+        DexFile dex = DexFileFactory.loadDexFile(output.resolve("classes.dex").toFile(), Opcodes.forApi(26));
+        Iterator<? extends Instruction> instructions = dex.getClasses().iterator().next().getMethods()
+                .iterator().next().getImplementation().getInstructions().iterator();
+        while (instructions.hasNext()) {
+            Instruction check = instructions.next();
+            if (check.getOpcode() != Opcode.CHECK_CAST) continue;
+            Instruction copy = instructions.next();
+            assertEquals(Opcode.MOVE_OBJECT, copy.getOpcode());
+            assertEquals(((OneRegisterInstruction) check).getRegisterA(), ((TwoRegisterInstruction) copy).getRegisterB());
+            return;
+        }
+        fail("Missing original check-cast");
+    }
 
     @Test public void loadsClassesFromEveryDexInAnApk() throws Exception {
         Path root = temporary.newFolder("multidex").toPath();
