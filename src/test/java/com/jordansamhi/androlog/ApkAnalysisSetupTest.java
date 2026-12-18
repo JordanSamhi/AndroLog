@@ -17,6 +17,8 @@ import org.jf.dexlib2.immutable.ImmutableDexFile;
 import org.jf.dexlib2.writer.io.MemoryDataStore;
 import org.jf.dexlib2.writer.pool.DexPool;
 import org.objectweb.asm.ClassWriter;
+import pxb.android.axml.AxmlWriter;
+import pxb.android.axml.NodeVisitor;
 import soot.*;
 import soot.baf.BafASMBackend;
 import soot.jimple.*;
@@ -120,22 +122,68 @@ public class ApkAnalysisSetupTest {
         fail("Missing original check-cast");
     }
 
-    @Test public void loadsClassesFromEveryDexInAnApk() throws Exception {
-        Path root = temporary.newFolder("multidex").toPath();
-        Path platforms = root.resolve("platforms");
-        Path platform = Files.createDirectories(platforms.resolve("android-1"));
+    private static void platform(Path platforms, int api) throws Exception {
+        Path platform = Files.createDirectories(platforms.resolve("android-" + api));
         // Provide basic Java classes without requiring a locally installed Android SDK.
         try (ZipOutputStream jar = new ZipOutputStream(Files.newOutputStream(platform.resolve("android.jar")))) {
-            for (String name : new String[]{"java/lang/Object", "java/lang/String", "java/lang/Throwable"}) {
+            for (String name : new String[]{"java/lang/Object", "java/lang/String", "java/lang/Throwable", "android/webkit/WebView"}) {
                 ClassWriter writer = new ClassWriter(0);
                 writer.visit(org.objectweb.asm.Opcodes.V1_8, org.objectweb.asm.Opcodes.ACC_PUBLIC, name, null,
                         name.equals("java/lang/Object") ? null : "java/lang/Object", null);
+                if (api >= 29 && name.equals("android/webkit/WebView")) {
+                    writer.visitMethod(Modifier.PUBLIC | Modifier.NATIVE, "setWebViewRenderProcessClient",
+                            "(Landroid/webkit/WebViewRenderProcessClient;)V", null, null).visitEnd();
+                }
                 writer.visitEnd();
                 jar.putNextEntry(new ZipEntry(name + ".class"));
                 jar.write(writer.toByteArray());
                 jar.closeEntry();
             }
         }
+    }
+
+    @Test public void missingTargetSdkKeepsInheritedFrameworkMethodsAndMinimumDexVersion() throws Exception {
+        Path root = temporary.newFolder("platforms").toPath();
+        Path platforms = root.resolve("sdk");
+        platform(platforms, 24);
+        platform(platforms, 33);
+        Path apk = root.resolve("fixture.apk");
+        AxmlWriter writer = new AxmlWriter();
+        NodeVisitor manifest = writer.child(null, "manifest");
+        NodeVisitor sdk = manifest.child(null, "uses-sdk");
+        sdk.attr(null, "minSdkVersion", 16843276, NodeVisitor.TYPE_FIRST_INT, 24);
+        sdk.attr(null, "targetSdkVersion", 16843376, NodeVisitor.TYPE_FIRST_INT, 34);
+        sdk.end();
+        manifest.end();
+        writer.end();
+        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(apk))) {
+            zip.putNextEntry(new ZipEntry("AndroidManifest.xml"));
+            zip.write(writer.toByteArray());
+            zip.closeEntry();
+            addDex(zip, "classes.dex", "Lexample/Browser;", "Landroid/webkit/WebView;");
+        }
+        for (int expected : new int[]{33, 34}) {
+            if (expected == 34) {
+                platform(platforms, 34);
+                platform(platforms, 35);
+            }
+            ApkAnalysisSetup.initialize(platforms.toString(), apk, root.resolve("out-" + expected));
+            SootClass browser = Scene.v().getSootClass("example.Browser");
+            SootMethod resolved = Scene.v().makeMethodRef(browser, "setWebViewRenderProcessClient",
+                    Collections.singletonList(RefType.v("android.webkit.WebViewRenderProcessClient")),
+                    VoidType.v(), false).resolve();
+            assertEquals("android.webkit.WebView", resolved.getDeclaringClass().getName());
+            assertFalse(browser.declaresMethodByName("setWebViewRenderProcessClient"));
+            assertEquals(expected, Scene.v().getAndroidAPIVersion());
+            assertEquals(24, Scene.v().getAndroidSDKVersionInfo().minSdkVersion);
+            assertEquals(34, Scene.v().getAndroidSDKVersionInfo().sdkTargetVersion);
+        }
+    }
+
+    @Test public void loadsClassesFromEveryDexInAnApk() throws Exception {
+        Path root = temporary.newFolder("multidex").toPath();
+        Path platforms = root.resolve("platforms");
+        platform(platforms, 1);
         Path apk = root.resolve("fixture.apk");
         try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(apk))) {
             addDex(zip, "classes.dex", "Lexample/Primary;");
@@ -167,7 +215,11 @@ public class ApkAnalysisSetupTest {
     }
 
     private static void addDex(ZipOutputStream zip, String entry, String type) throws Exception {
-        ImmutableClassDef clazz = new ImmutableClassDef(type, Modifier.PUBLIC, "Ljava/lang/Object;",
+        addDex(zip, entry, type, "Ljava/lang/Object;");
+    }
+
+    private static void addDex(ZipOutputStream zip, String entry, String type, String parent) throws Exception {
+        ImmutableClassDef clazz = new ImmutableClassDef(type, Modifier.PUBLIC, parent,
                 Collections.emptyList(), null, Collections.emptySet(), Collections.emptyList(), Collections.emptyList());
         ImmutableDexFile dex = new ImmutableDexFile(Opcodes.forApi(26), Collections.singleton(clazz));
         MemoryDataStore bytes = new MemoryDataStore();

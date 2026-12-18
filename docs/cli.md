@@ -8,6 +8,8 @@ Use the CLI to instrument APKs, capture device sessions, and generate terminal, 
 
 Install JDK 17 or newer, Maven, and Android SDK Platforms. Instrumentation also needs SDK Build Tools (`zipalign` and `apksigner`); device capture needs Platform Tools (`adb`).
 
+Install the SDK platform matching the APK's target API when possible. If the target is newer than every platform in the selected directory, AndroLog uses the newest available platform for method resolution. It keeps the APK's original minimum SDK for DEX export. An older platform can still lack APIs used by the app.
+
 ```bash
 mvn package
 java -jar target/androlog-0.1-jar-with-dependencies.jar --help
