@@ -22,9 +22,11 @@ import soot.jimple.StringConstant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 
 /** Records arrival at a statement, including branches and operations that subsequently throw. */
 public final class StatementInstrumenter {
+    public static final String SKIP_MONITOR_STATEMENTS = "androlog.skipMonitorStatements";
     private final String tag;
     private final boolean includeLibraries;
     private final String targetPackage;
@@ -53,6 +55,16 @@ public final class StatementInstrumenter {
                 || statement instanceof ReturnVoidStmt || statement instanceof MonitorStmt);
     }
 
+    /** Compute the same selection on the original body for insertion, totals and code listings. */
+    public static Predicate<Stmt> eligibleStatements(Body body) {
+        if (Boolean.getBoolean(SKIP_MONITOR_STATEMENTS)) {
+            for (Unit unit : body.getUnits()) {
+                if (unit instanceof MonitorStmt) return statement -> false;
+            }
+        }
+        return StatementInstrumenter::isEligible;
+    }
+
     void instrument(Body body) {
         SootClass owner = body.getMethod().getDeclaringClass();
         String name = owner.getName();
@@ -63,12 +75,13 @@ public final class StatementInstrumenter {
                 || !PackageScope.includes(targetPackage, owner.getPackageName())
                 || (!includeLibraries && LibrariesManager.v().isLibrary(owner))) return;
 
+        Predicate<Stmt> eligible = eligibleStatements(body);
         List<Unit> originals = new ArrayList<>();
         List<String> messages = new ArrayList<>();
         int index = 0;
         for (Unit unit : body.getUnits()) {
             index++;
-            if (!isEligible((Stmt) unit)) continue;
+            if (!eligible.test((Stmt) unit)) continue;
             originals.add(unit);
             // Capture every message before redirecting jumps: their textual targets must stay original.
             messages.add("STATEMENT=" + body.getMethod().getSignature() + "|" + unit + "|" + index);

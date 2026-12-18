@@ -1,5 +1,6 @@
 package com.jordansamhi.androlog;
 
+import com.jordansamhi.androlog.instrumentation.StatementInstrumenter;
 import com.jordansamhi.androspecter.TmpFolder;
 import org.apache.commons.cli.CommandLine;
 
@@ -115,10 +116,20 @@ final class CaptureWorkflow {
         return result;
     }
 
-    private void runAndroLog(CaptureProcesses processes, List<String> arguments, Path diagnostics) throws Exception {
+    static List<String> javaCommand(List<String> arguments) {
         String java = Paths.get(System.getProperty("java.home"), "bin", windows() ? "java.exe" : "java").toString();
-        List<String> command = new ArrayList<>(Arrays.asList(java, "-cp", System.getProperty("java.class.path"), Main.class.getName()));
+        List<String> command = new ArrayList<>();
+        command.add(java);
+        if (Boolean.getBoolean(StatementInstrumenter.SKIP_MONITOR_STATEMENTS)) {
+            command.add("-D" + StatementInstrumenter.SKIP_MONITOR_STATEMENTS + "=true");
+        }
+        command.addAll(Arrays.asList("-cp", System.getProperty("java.class.path"), Main.class.getName()));
         command.addAll(arguments);
+        return command;
+    }
+
+    private void runAndroLog(CaptureProcesses processes, List<String> arguments, Path diagnostics) throws Exception {
+        List<String> command = javaCommand(arguments);
         boolean[] summary = {false};
         try (PrintWriter saved = new PrintWriter(Files.newBufferedWriter(diagnostics, StandardCharsets.UTF_8))) {
             processes.run(command, 0, line -> {

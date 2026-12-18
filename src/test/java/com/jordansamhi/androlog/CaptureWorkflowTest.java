@@ -14,6 +14,25 @@ import static org.junit.Assert.*;
 public class CaptureWorkflowTest {
     @Rule public TemporaryFolder temporary = new TemporaryFolder();
 
+    @Test public void monitorDiagnosticIsForwardedToInstrumentationAndReportingJvms() {
+        String option = "androlog.skipMonitorStatements";
+        String prior = System.getProperty(option);
+        try {
+            System.clearProperty(option);
+            assertEquals("-cp", CaptureWorkflow.javaCommand(Collections.singletonList("-s")).get(1));
+            System.setProperty(option, "true");
+            for (String stage : Arrays.asList("-o", "-pam")) {
+                List<String> command = CaptureWorkflow.javaCommand(Arrays.asList("-s", stage, "path"));
+                assertEquals("-D" + option + "=true", command.get(1));
+                assertEquals("-cp", command.get(2));
+                assertEquals(stage, command.get(command.size() - 2));
+            }
+        } finally {
+            if (prior == null) System.clearProperty(option);
+            else System.setProperty(option, prior);
+        }
+    }
+
     @Test public void selectsTheOnlyReadyDeviceAndHonorsAnExplicitSerial() throws Exception {
         String devices = "List of devices attached\nemulator-5554 device product:test\nphone offline\nother unauthorized\n";
         assertEquals("emulator-5554", CaptureWorkflow.selectDevice(devices, null));

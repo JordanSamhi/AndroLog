@@ -104,6 +104,10 @@ public class Main {
             console.context("Scope", (packageName == null ? "all APK packages" : "package prefix " + packageName)
                     + (includeLibraries ? "; bundled libraries included" : "; known libraries excluded"));
             console.context("Probes", command.hasOption("instrumented-input") ? "Read from the instrumented APK" : selectedProbes(command));
+            if (command.hasOption("s") && !command.hasOption("instrumented-input")
+                    && Boolean.getBoolean(StatementInstrumenter.SKIP_MONITOR_STATEMENTS)) {
+                console.context("Diagnostic", "Statement coverage excludes methods with explicit monitors");
+            }
             console.context("Log tag", logIdentifier);
             if (command.hasOption("t")) console.context("Threads", command.getOptionValue("t"));
             console.context(parsing ? "Runtime log" : "Output APK", parsing ? absolute(logFile).toString() : exportedApk.toString());

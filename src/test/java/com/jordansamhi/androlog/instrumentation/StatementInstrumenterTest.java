@@ -185,6 +185,33 @@ public class StatementInstrumenterTest {
         assertEquals(Collections.singletonList(expected), observations);
     }
 
+    @Test public void optionalMonitorFilterKeepsOtherMethodsInstrumented() {
+        String option = StatementInstrumenter.SKIP_MONITOR_STATEMENTS;
+        String prior = System.getProperty(option);
+        try {
+            JimpleBody locked = body("locked", Collections.singletonList(object.getType()), VoidType.v());
+            Local lock = parameter(locked, "lock", object.getType(), 0);
+            Jimple j = Jimple.v();
+            Stmt marker = j.newNopStmt();
+            Collections.addAll(locked.getUnits(), j.newEnterMonitorStmt(lock), marker,
+                    j.newExitMonitorStmt(lock), j.newReturnVoidStmt());
+            int before = locked.getUnits().size();
+            System.clearProperty(option);
+            assertTrue(StatementInstrumenter.eligibleStatements(locked).test(marker));
+            System.setProperty(option, "true");
+            assertFalse(StatementInstrumenter.eligibleStatements(locked).test(marker));
+            instrumenter.instrument(locked);
+            assertEquals(before, locked.getUnits().size());
+            JimpleBody plain = body("plain", Collections.emptyList(), VoidType.v());
+            Collections.addAll(plain.getUnits(), j.newNopStmt(), j.newReturnVoidStmt());
+            instrumenter.instrument(plain);
+            assertEquals(3, plain.getUnits().size());
+        } finally {
+            if (prior == null) System.clearProperty(option);
+            else System.setProperty(option, prior);
+        }
+    }
+
     @Test public void monitorAndIdentityAndReturnStatementsRemainExcluded() throws Exception {
         JimpleBody body = body("synchronizedBlock", Collections.singletonList(object.getType()), VoidType.v());
         Local lock = parameter(body, "lock", object.getType(), 0);

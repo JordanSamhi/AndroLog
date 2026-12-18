@@ -279,6 +279,8 @@ For original-APK reporting, select the same probes as instrumentation. `--captur
 | `-v`, `--verbose` | Include exception details when a run fails. |
 | `-h`, `--help` | Show usage and examples. |
 
+To diagnose a verifier error in a synchronized block, add `-Dandrolog.skipMonitorStatements=true` immediately after `java`, before `-cp` or `-jar`. This optional JVM setting excludes all `-s` probes in methods with explicit monitor instructions. It leaves method, class, component and custom probes unchanged. The statement denominator changes, so use the same setting when reporting from the original APK. `--capture` forwards it to both stages. With `--instrumented-input`, the APK itself determines the expected probes.
+
 The CLI prints timed stages and generated file paths. Errors go to standard error. Exit codes are `0` for success, `1` for processing failures, and `2` for invalid arguments.
 
 ## Troubleshooting

@@ -9,7 +9,6 @@ import com.jordansamhi.androspecter.utils.Constants;
 import soot.*;
 import soot.jimple.*;
 import soot.jimple.infoflow.collect.ConcurrentHashSet;
-import soot.util.Chain;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -19,6 +18,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /**
  * SummaryBuilder is a singleton class that aggregates information about various program components
@@ -135,19 +135,25 @@ public class SummaryBuilder {
         return includeLibraries || !LibrariesManager.v().isLibrary(clazz);
     }
 
-    private void collectCodeMethods(boolean includeLibraries) {
-        addTransformation("jtp.coverageCode", body -> {
+    private void collectStatements(boolean includeLibraries, boolean countStatements) {
+        addTransformation("jtp.coverageStatements", body -> {
             SootMethod method = body.getMethod();
             if (!method.isConcrete() || !isSelectedMethod(method, includeLibraries)) {
                 return;
             }
-            List<CoverageMethod.Statement> statements = new ArrayList<>();
+            Predicate<Stmt> eligible = StatementInstrumenter.eligibleStatements(body);
+            List<CoverageMethod.Statement> statements = collectCode ? new ArrayList<>() : null;
             int line = 0;
             for (Unit unit : body.getUnits()) {
+                line++;
                 Stmt statement = (Stmt) unit;
-                statements.add(new CoverageMethod.Statement(++line, statement.toString(),
-                        StatementInstrumenter.isEligible(statement)));
+                boolean measured = eligible.test(statement);
+                if (countStatements && measured) {
+                    incrementComponent("statements", "STATEMENT=" + method.getSignature() + "|" + statement + "|" + line);
+                }
+                if (collectCode) statements.add(new CoverageMethod.Statement(line, statement.toString(), measured));
             }
+            if (!collectCode) return;
             SootClass clazz = method.getDeclaringClass();
             String componentType = su.getComponentType(clazz);
             if (Constants.NON_COMPONENT.equals(componentType)) {
@@ -251,28 +257,6 @@ public class SummaryBuilder {
     }
 
     /**
-     * Adds a transformation to gather statement information.
-     */
-    private void getInfoStatements(boolean includeLibraries) {
-        addTransformation("jtp.statements", b -> {
-            if (!isSelectedMethod(b.getMethod(), includeLibraries)) {
-                return;
-            }
-            Chain<Unit> units = b.getUnits();
-            int cnt = 0;
-            for (Unit u : units) {
-                cnt++;
-                Stmt stmt = (Stmt) u;
-                if (!StatementInstrumenter.isEligible(stmt)) {
-                    continue;
-                }
-                String stmt_log = String.format("STATEMENT=%s|%s|%d", b.getMethod(), stmt, cnt);
-                incrementComponent("statements", stmt_log);
-            }
-        });
-    }
-
-    /**
      * Executes all transformation phases to build the summary.
      */
     public void build(boolean includeLibraries) {
@@ -303,9 +287,9 @@ public class SummaryBuilder {
             return;
         }
         if (collectCallGraph || collectCode) collectCallSites(includeLibraries);
-        if (collectCode) {
-            collectCodeMethods(includeLibraries);
-        }
+        boolean countStatements = CommandLineOptions.v().hasOption("s");
+        if (countStatements) summary.putIfAbsent("statements", 0);
+        if (collectCode || countStatements) collectStatements(includeLibraries, countStatements);
         if (CommandLineOptions.v().hasOption("c")) {
             summary.putIfAbsent("classes", 0);
             getInfoClasses(includeLibraries);
@@ -320,10 +304,6 @@ public class SummaryBuilder {
         if (CommandLineOptions.v().hasOption("m")) {
             summary.putIfAbsent("methods", 0);
             getInfoMethods(includeLibraries);
-        }
-        if (CommandLineOptions.v().hasOption("s")) {
-            summary.putIfAbsent("statements", 0);
-            getInfoStatements(includeLibraries);
         }
         PackManager.v().runPacks();
     }
